@@ -193,6 +193,9 @@ def componer(mapa, m_px, titulo, subtitulo, vmax, pie, fondo=(255, 255, 255), en
     return img
 
 
+INSPIRACION = "Inspirado en Milos Popovic"   # último crédito de los mapas
+
+
 def _textos(D, titulo, subtitulo, autor, motor, extras=()):
     per = ar.texto_periodo(D["anio"], D["meses"])
     titulo = titulo or f"Cobertura arbórea: {ar.bonito(D['provincia'])}"
@@ -299,13 +302,13 @@ def generar(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30",
     if vmax in (None, "auto"): vmax = ar.escala_auto(D["prob"], D["dentro"]); print(f"escala de la leyenda: 0 a {vmax:.1f}")
     if tipo == "2d":
         P(0.65, "Calculando el relieve sombreado…")
-        mapa, m_px, esq = mapa_2d(D, lado, vmax); motor = "Claude"
+        mapa, m_px, esq = mapa_2d(D, lado, vmax); motor = INSPIRACION
         sal = os.path.join(carpeta, f"arboles_{D['nombre']}_2d.jpg")
     else:
         P(0.62, "Renderizando el relieve con Blender (GPU)…" if gpu else "Renderizando el relieve con Blender…")
         mapa, m_px, esq = mapa_3d(D, trabajo, lado_textura=max(lado, 2 * ancho), ancho=ancho, muestras=muestras, vmax=vmax, gpu=gpu, blender=blender,
                                   altura=altura, factor=factor, luz=luz)
-        motor = "Blender+Claude"; sal = os.path.join(carpeta, f"arboles_{D['nombre']}_3d.jpg")
+        motor = INSPIRACION; sal = os.path.join(carpeta, f"arboles_{D['nombre']}_3d.jpg")
 
     def terminar(mapa, m_px, esq, motor):
         encima, extras = None, []
@@ -324,7 +327,7 @@ def generar(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30",
     arch = [sal]
     if comparar and tipo != "2d":                                     # el 2D y los dos lado a lado
         P(0.92, "Haciendo el 2D para la comparación…")
-        m2, p2, e2 = mapa_2d(D, lado, vmax); i2 = terminar(m2, p2, e2, "Claude")
+        m2, p2, e2 = mapa_2d(D, lado, vmax); i2 = terminar(m2, p2, e2, INSPIRACION)
         s2 = os.path.join(carpeta, f"arboles_{D['nombre']}_2d.jpg"); i2.save(s2, quality=93)
         h = min(img.height, i2.height, 3000)
         a, b = (x.resize((round(x.width * h / x.height), h), Image.LANCZOS) for x in (i2, img))

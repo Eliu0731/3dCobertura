@@ -49,7 +49,7 @@ Instalar dependencias: `pip install -r requirements.txt`. Blender se descarga co
 - **HDRI**: `snow_field_2k.hdr` de Poly Haven (CC0), se descarga una vez a `trabajo_3dcobertura/hdri/`; si no se puede descargar, el 3D usa el sol.
 
 ## Créditos
-Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: IGN | @elisaurysuárez | Blender+Claude» (en el 2D, «Claude»); con capas activas se añaden, tras el DEM, «poblados y cimas: GeoNames», «ríos: OpenStreetMap» o «edificios: Overture Maps/OpenStreetMap». El autor por defecto es **@elisaurysuárez** (`arboles.AUTOR`); para otro nombre en un mapa, escríbelo en «Elaboración» del panel o pasa `autor=`; para cambiarlo siempre, `arboles.AUTOR = "…"`.
+Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: IGN | @elisaurysuárez | Inspirado en Milos Popovic» (igual en 2D y 3D); con capas activas se añaden, tras el DEM, «poblados y cimas: GeoNames», «ríos: OpenStreetMap» o «edificios: Overture Maps/OpenStreetMap». El autor por defecto es **@elisaurysuárez** (`arboles.AUTOR`); para otro nombre en un mapa, escríbelo en «Elaboración» del panel o pasa `autor=`; para cambiarlo siempre, `arboles.AUTOR = "…"`.
 
 ## Archivos
 - `3dcobertura_colab.ipynb`: cuaderno (instalar, cargar, conectar Earth Engine, panel).
