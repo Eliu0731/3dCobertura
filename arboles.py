@@ -9,7 +9,7 @@
 
 Todo se trabaja en EPSG:32619 (UTM 19N cubre toda la República Dominicana).
 """
-import glob, hashlib, io, math, os, re, time, unicodedata
+import glob, hashlib, io, math, os, re, threading, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy import ndimage as ndi
@@ -139,9 +139,24 @@ def _tiff_a_array(contenido):
     with MemoryFile(contenido) as mf, mf.open() as s: return s.read(1)
 
 
-def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", nombre="prov", tesela=2048, hilos=6, progreso=None):
+def _error_ee(r):
+    """Mensaje de error que Earth Engine manda en el cuerpo de una respuesta HTTP fallida (JSON {"error": {"message": ...}})."""
+    try:
+        d = r.json(); e = d.get("error", d) if isinstance(d, dict) else d
+        return str(e.get("message", e) if isinstance(e, dict) else e).strip()
+    except Exception:
+        return (r.text or "").strip()[:400]
+
+
+# errores de Earth Engine que se arreglan pidiendo un trozo más pequeño (memoria, tiempo, tamaño de la petición)
+_PARTIR = re.compile(r"memory|timed out|timeout|too large|too many|must be less|exceed|limit|payload|capacity", re.I)
+
+
+def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", nombre="prov", tesela=1024, hilos=6, progreso=None, minimo=128):
     """Probabilidad media de la banda «trees» de Dynamic World V1 en el periodo, sobre la rejilla R (0..1; NaN donde no hubo observaciones).
-    Se descarga por teselas con getDownloadURL (GeoTIFF uint8, valor×250) y se guarda en caché."""
+    Se descarga por teselas con getDownloadURL (GeoTIFF uint8, valor×250, rejilla explícita con crs_transform) y se guarda en caché.
+    Si Earth Engine rechaza una tesela por memoria, tiempo o tamaño, se parte en cuatro y se piden las partes (hasta `minimo` px de lado).
+    Cualquier otro error muestra el mensaje que devuelve Earth Engine."""
     import ee, httpx
     P = progreso or (lambda f, t="": None)
     ini, fin = periodo(anio, meses); res = int(R["RES"])
@@ -160,26 +175,41 @@ def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", no
     img = img.multiply(250).round().unmask(255).toUint8()
     out = np.full((R["H"], R["W"]), 255, np.uint8)
     teselas = [(r0, c0, min(tesela, R["H"] - r0), min(tesela, R["W"] - c0)) for r0 in range(0, R["H"], tesela) for c0 in range(0, R["W"], tesela)]
+    partidas = [0]; candado = threading.Lock()
 
-    def bajar(url):
+    def url_de(r0, c0, h, w):
+        x0 = R["X0"] + c0 * res; y1 = R["Y1"] - r0 * res
+        with candado:                                                      # el cliente de EE no es seguro entre hilos
+            return img.getDownloadURL({"crs": f"EPSG:{EPSG}", "crs_transform": [res, 0, x0, 0, -res, y1], "dimensions": f"{w}x{h}", "format": "GEO_TIFF"})
+
+    def bajar(r0, c0, h, w):
+        """Baja la tesela y la escribe en `out`. Reintenta errores pasajeros; parte la tesela si EE la rechaza por memoria o tamaño."""
         err = None
         for k in range(5):
             try:
-                r = httpx.get(url, timeout=600, follow_redirects=True, headers=UA); r.raise_for_status(); return _tiff_a_array(r.content)
-            except Exception as e:
-                err = e; time.sleep(2 + 3 * k)
-        raise RuntimeError(f"no se pudo bajar una tesela de Dynamic World: {err!r}"[:300])
+                r = httpx.get(url_de(r0, c0, h, w), timeout=600, follow_redirects=True, headers=UA)
+            except Exception as e:                                         # red o EE al pedir la URL
+                err = repr(e)[:300]; time.sleep(2 + 3 * k); continue
+            if r.status_code == 200:
+                a = _tiff_a_array(r.content); out[r0:r0 + h, c0:c0 + w] = a[:h, :w]; return
+            msg = _error_ee(r); err = f"HTTP {r.status_code}: {msg}"
+            if r.status_code in (429, 500, 502, 503, 504):                  # demasiadas peticiones o fallo del servidor: esperar y repetir
+                time.sleep(3 + 5 * k); continue
+            if _PARTIR.search(msg) and max(h, w) > minimo:                 # demasiado grande para EE: cuatro partes
+                partidas[0] += 1; h2, w2 = (h + 1) // 2, (w + 1) // 2
+                for rr, cc, hh, ww in ((r0, c0, h2, w2), (r0, c0 + w2, h2, w - w2), (r0 + h2, c0, h - h2, w2), (r0 + h2, c0 + w2, h - h2, w - w2)):
+                    if hh > 0 and ww > 0: bajar(rr, cc, hh, ww)
+                return
+            break                                                          # otro error de la petición: no sirve repetir
+        raise RuntimeError(f"Earth Engine no entregó una tesela de Dynamic World ({w}×{h} px): {err}"[:900])
 
     hechos = 0
     with ThreadPoolExecutor(hilos) as ex:
-        futs = []
-        for r0, c0, h, w in teselas:
-            x0 = R["X0"] + c0 * res; y1 = R["Y1"] - r0 * res
-            url = img.getDownloadURL({"crs": f"EPSG:{EPSG}", "crs_transform": [res, 0, x0, 0, -res, y1], "dimensions": f"{w}x{h}", "format": "GEO_TIFF"})
-            futs.append(((r0, c0, h, w), ex.submit(bajar, url)))
-        for (r0, c0, h, w), f in futs:
-            a = f.result(); out[r0:r0 + h, c0:c0 + w] = a[:h, :w]; hechos += 1
+        futs = [ex.submit(bajar, *t) for t in teselas]
+        for f in futs:
+            f.result(); hechos += 1
             P(0.08 + 0.37 * hechos / len(teselas), f"Bajando Dynamic World: tesela {hechos} de {len(teselas)}")
+    if partidas[0]: print(f"  ({partidas[0]} teselas eran grandes para Earth Engine y se pidieron en partes)")
     prob = np.where(out == 255, np.nan, out.astype(np.float32) / 250.0).astype(np.float32)
     np.save(cache, prob); return prob
 
