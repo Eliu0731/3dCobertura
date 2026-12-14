@@ -26,8 +26,38 @@ UA = {"User-Agent": "3dcobertura/1.0"}
 AUTENTICAR_SI_FALTA = True              # el panel lo pone en False: allí la autenticación se hace en su propia celda del cuaderno
 
 # Paleta de la probabilidad (crema -> ocre claro -> verde -> verde muy oscuro), con los valores de la escala 0–0.8 de la muestra.
-PALETA = [(0.0, (246, 240, 206)), (0.1, (232, 220, 176)), (0.2, (214, 180, 140)), (0.3, (182, 164, 116)), (0.4, (136, 156, 97)),
-          (0.5, (98, 137, 77)), (0.6, (68, 112, 62)), (0.7, (42, 86, 52)), (0.8, (14, 58, 38))]
+# Paleta del tutorial de Milos Popovic (3d-tree-cover-probability), de claro (poca cobertura) a oscuro (bosque denso).
+# Como en R: colorRampPalette(...)(8) da 8 colores, y ggplot (scale_fill_gradientn) los reparte por igual entre 0 y el máximo,
+# interpolando en el espacio CIELAB.
+PALETA_HEX = ["#F3EFDE", "#D0C78D", "#D4A373", "#97A664", "#606C38", "#405f35", "#003724"]
+
+
+def _hex(h): return tuple(int(h[k:k + 2], 16) for k in (1, 3, 5))
+
+
+def _rampa_rgb(cols, n):                                        # colorRampPalette(cols)(n): interpolación lineal en RGB
+    c = np.array([_hex(h) for h in cols], np.float64); t = np.linspace(0, 1, len(cols)); u = np.linspace(0, 1, n)
+    return np.round(np.stack([np.interp(u, t, c[:, k]) for k in range(3)], -1))
+
+
+def _a_lab(rgb):
+    c = np.asarray(rgb, np.float64) / 255; c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = c @ np.array([[0.4124564, 0.2126729, 0.0193339], [0.3575761, 0.7151522, 0.1191920], [0.1804375, 0.0721750, 0.9503041]])
+    xyz = xyz / np.array([0.95047, 1.0, 1.08883]); f = np.where(xyz > 216 / 24389, np.cbrt(xyz), (24389 / 27 * xyz + 16) / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def _de_lab(lab):
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]; fy = (L + 16) / 116; fx = fy + a / 500; fz = fy - b / 200
+    inv = lambda f: np.where(f ** 3 > 216 / 24389, f ** 3, (116 * f - 16) / (24389 / 27))
+    xyz = np.stack([inv(fx), inv(fy), inv(fz)], -1) * np.array([0.95047, 1.0, 1.08883])
+    c = xyz @ np.array([[3.2404542, -0.9692660, 0.0556434], [-1.5371385, 1.8760108, -0.2040259], [-0.4985314, 0.0415560, 1.0572252]])
+    c = np.where(c > 0.0031308, 1.055 * np.clip(c, 0, None) ** (1 / 2.4) - 0.055, 12.92 * c)
+    return np.clip(c * 255, 0, 255)
+
+
+PALETA = _rampa_rgb(PALETA_HEX, 8)                              # los 8 colores del mapa, repartidos por igual de 0 al máximo de la escala
+_LUT = _de_lab(np.stack([np.interp(np.linspace(0, 1, 1024), np.linspace(0, 1, len(PALETA)), _a_lab(PALETA)[:, k]) for k in range(3)], -1)).astype(np.float32)
 CORTES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)  # rangos de la tabla de áreas
 
 
@@ -152,8 +182,9 @@ def _error_ee(r):
 _PARTIR = re.compile(r"memory|timed out|timeout|too large|too many|must be less|exceed|limit|payload|capacity", re.I)
 
 
-def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", nombre="prov", tesela=1024, hilos=6, progreso=None, minimo=128):
-    """Probabilidad media de la banda «trees» de Dynamic World V1 en el periodo, sobre la rejilla R (0..1; NaN donde no hubo observaciones).
+def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", nombre="prov", tesela=1024, hilos=6, progreso=None, minimo=128,
+                  reductor="mediana"):
+    """Probabilidad de la banda «trees» de Dynamic World V1 en el periodo (mediana de las escenas, como el tutorial de Milos, o media), sobre la rejilla R (0..1; NaN donde no hubo observaciones).
     Se descarga por teselas con getDownloadURL (GeoTIFF uint8, valor×250, rejilla explícita con crs_transform) y se guarda en caché.
     Si Earth Engine rechaza una tesela por memoria, tiempo o tamaño, se parte en cuatro y se piden las partes (hasta `minimo` px de lado).
     Cualquier otro error muestra el mensaje que devuelve Earth Engine."""
@@ -161,7 +192,8 @@ def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", no
     P = progreso or (lambda f, t="": None)
     ini, fin = periodo(anio, meses); res = int(R["RES"])
     os.makedirs(trabajo, exist_ok=True)
-    cache = os.path.join(trabajo, f"{nombre}_dw_{ini}_{fin}_{res}m_{R['W']}x{R['H']}.npy")
+    med = str(reductor).startswith("med") and not str(reductor).startswith("media")
+    cache = os.path.join(trabajo, f"{nombre}_dw_{'mediana' if med else 'media'}_{ini}_{fin}_{res}m_{R['W']}x{R['H']}.npy")
     if os.path.exists(cache):
         P(0.45, "Probabilidad de árboles ya descargada (caché)"); return np.load(cache)
     lon0, lat0, lon1, lat1 = bbox_ll(R, 0.01)
@@ -170,7 +202,7 @@ def dynamic_world(R, anio=2025, meses=(1, 12), trabajo="trabajo_3dcobertura", no
     n = int(col.size().getInfo())
     if n == 0: raise SystemExit(f"Dynamic World no tiene imágenes de esta zona entre {ini} y {fin}. Prueba otro año u otros meses.")
     print(f"Dynamic World: {n} escenas entre {ini} y {fin}; rejilla {R['W']}×{R['H']} a {res} m")
-    img = col.select("trees").mean().setDefaultProjection(crs=f"EPSG:{EPSG}", scale=10)
+    img = (col.select("trees").median() if med else col.select("trees").mean()).setDefaultProjection(crs=f"EPSG:{EPSG}", scale=10)
     if res > 10: img = img.reduceResolution(ee.Reducer.mean(), maxPixels=1024)
     img = img.multiply(250).round().unmask(255).toUint8()
     out = np.full((R["H"], R["W"]), 255, np.uint8)
@@ -313,10 +345,16 @@ def relieve(R, dem="cop30", trabajo="trabajo_3dcobertura", nombre="prov"):
 
 # ---------------------------------------------------------------- color, sombreado y salida
 def colorear(prob, vmax=0.8):
-    """RGB float (0..255) de la probabilidad con la paleta; la escala llega a vmax (0.8 como en la muestra, o 1.0)."""
-    xs = np.array([v for v, _ in PALETA]) * (vmax / 0.8); cols = np.array([c for _, c in PALETA], np.float32)
-    p = np.clip(prob, 0, vmax)
-    return np.stack([np.interp(p, xs, cols[:, i]) for i in range(3)], -1).astype(np.float32)
+    """RGB float (0..255) de la probabilidad con la paleta, de 0 a vmax (lo que pase de vmax toma el color más oscuro)."""
+    k = np.clip(np.nan_to_num(np.asarray(prob, np.float32) / max(vmax, 1e-6)), 0, 1) * (len(_LUT) - 1)
+    return _LUT[np.round(k).astype(np.int32)]
+
+
+def escala_auto(prob, dentro):
+    """Tope de la escala como en el tutorial de Milos: el máximo de la provincia redondeado a un decimal (mínimo 0.1)."""
+    v = prob[dentro] if dentro.any() else prob.ravel()
+    v = v[np.isfinite(v)]
+    return max(0.1, round(float(v.max()), 1)) if v.size else 0.8
 
 
 def sombreado(z, cs, exageracion=2.5, fuerza=1.6):

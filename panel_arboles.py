@@ -41,11 +41,13 @@ def guardar_proyecto(p):
     except Exception: pass
 
 
-def generar_una(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, calidad=None, vmax=0.8,
+def generar_una(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, calidad=None, vmax="auto",
                 titulo=None, subtitulo=None, autor=None, progreso=None, blender=None, gpu=None, carpeta="salidas_3dcobertura", trabajo="trabajo_3dcobertura",
-                pueblos=0, picos=0, montanas=0, rios=False, construida=False, carpeta_datos="datos_capas"):
+                pueblos=0, picos=0, montanas=0, rios=False, construida=False, carpeta_datos="datos_capas",
+                reductor="mediana", altura="dem", factor=1.0, luz="sol", comparar=False):
     """Genera UN mapa y devuelve [imagen, GeoTIFF, CSV]. tipo: "3d" (Blender) o "2d" (rápido). gpu=None: Blender usa la GPU si la sesión la tiene.
-    Capas opcionales (en 2D y en 3D): pueblos y picos = cuántos (0 = ninguno), montanas = cuántas sierras, rios y construida = sí/no."""
+    Capas opcionales (en 2D y en 3D): pueblos y picos = cuántos (0 = ninguno), montanas = cuántas sierras, rios y construida = sí/no.
+    reductor: "mediana" o "media". Solo 3D: altura ("dem", "prob", "ambos"), factor, luz ("sol", "hdri"), comparar (2D y 3D lado a lado)."""
     import mapa_arboles as ma
     if gpu is None: gpu = bool(nombre_gpu())
     if tipo == "3d":
@@ -54,7 +56,8 @@ def generar_una(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop
         ancho, muestras = 1800, 16; lado = CALIDAD_2D.get(calidad, 4000)
     return ma.generar(provincia, tipo, anio, meses, res, dem, proyecto, vmax, titulo, subtitulo, autor, lado=lado, ancho=ancho, muestras=muestras,
                       gpu=gpu, blender=blender, carpeta=carpeta, trabajo=trabajo, progreso=progreso, mostrar=False,
-                      pueblos=pueblos, picos=picos, montanas=montanas, rios=rios, construida=construida, carpeta_datos=carpeta_datos)
+                      pueblos=pueblos, picos=picos, montanas=montanas, rios=rios, construida=construida, carpeta_datos=carpeta_datos,
+                      reductor=reductor, altura=altura, factor=factor, luz=luz, comparar=comparar)
 
 
 def mostrar(carpeta="salidas_3dcobertura"):
@@ -73,9 +76,19 @@ def mostrar(carpeta="salidas_3dcobertura"):
     dd_res = W.Dropdown(options=list(RESOLUCION.items()), value=20, description="Resolución", layout=ancho, style=est)
     dd_dem = W.Dropdown(options=list(DEMS.items()), value="cop30", description="Relieve (DEM)", layout=ancho, style=est)
     dd_cal = W.Dropdown(options=list(CALIDAD_3D), description="Calidad", layout=ancho, style=est)
-    dd_vmax = W.Dropdown(options=[("0 a 0.8 (como la muestra)", 0.8), ("0 a 1.0", 1.0)], value=0.8, description="Escala", layout=ancho, style=est)
+    dd_vmax = W.Dropdown(options=[("automática (máximo redondeado, como Milos)", "auto"), ("0 a 0.8", 0.8), ("0 a 1.0", 1.0)], value="auto",
+                         description="Escala", layout=ancho, style=est)
+    dd_red = W.Dropdown(options=[("Mediana de las escenas (como Milos)", "mediana"), ("Media de las escenas", "media")], value="mediana",
+                        description="Composición", layout=ancho, style=est)
+    dd_alt = W.Dropdown(options=[("Relieve (DEM)", "dem"), ("Probabilidad de árboles (estilo Milos)", "prob"), ("Relieve + probabilidad", "ambos")],
+                        value="dem", description="Altura del 3D", layout=ancho, style=est)
+    sl_fac = W.FloatSlider(value=1.0, min=0.25, max=3.0, step=0.25, description="Exageración", readout_format=".2f", layout=ancho, style=est)
+    dd_luz = W.Dropdown(options=[("Sol del noroeste", "sol"), ("HDRI «Snow Field» de Poly Haven (estilo Milos)", "hdri")], value="sol",
+                        description="Luz del 3D", layout=ancho, style=est)
+    cb_compara = W.Checkbox(value=False, description="Además, el 2D y una imagen con los dos lado a lado", indent=False)
+    caja_3d = W.VBox([dd_alt, sl_fac, dd_luz, cb_compara])
     t_tit = W.Text(value="", description="Título", placeholder="vacío = «Cobertura arbórea: <provincia>»", layout=ancho, style=est)
-    t_sub = W.Text(value="", description="Subtítulo", placeholder="vacío = probabilidad media, fuente y periodo", layout=ancho, style=est)
+    t_sub = W.Text(value="", description="Subtítulo", placeholder="vacío = probabilidad (mediana o media), fuente y periodo", layout=ancho, style=est)
     t_aut = W.Text(value="", description="Elaboración", placeholder="vacío = @elisaurysuárez (arboles.AUTOR)", layout=ancho, style=est)
     cb_pueblos = W.Checkbox(value=False, description="Pueblos", indent=False); cb_picos = W.Checkbox(value=False, description="Picos", indent=False)
     cb_mont = W.Checkbox(value=False, description="Montañas", indent=False); cb_rios = W.Checkbox(value=False, description="Ríos", indent=False)
@@ -106,6 +119,7 @@ def mostrar(carpeta="salidas_3dcobertura"):
         dd_cal.options = list(CALIDAD_3D if es3d else CALIDAD_2D)
         dd_cal.value = "borrador (1800 px, 16 muestras)" if es3d else "buena (4000 px)"
         html_gpu.layout.display = "" if es3d else "none"
+        caja_3d.layout.display = "" if es3d else "none"
         cb_cpu.layout.display = "" if es3d and not estado["gpu"] else "none"
     tb_tipo.observe(cambia_tipo, names="value"); cambia_tipo(None)
 
@@ -143,7 +157,8 @@ def mostrar(carpeta="salidas_3dcobertura"):
                                    t_tit.value.strip() or None, t_sub.value.strip() or None, t_aut.value.strip() or None,
                                    progreso=prog, blender=estado["blender"], gpu=bool(estado["gpu"]), carpeta=carpeta,
                                    pueblos=(n_pue.value if cb_pueblos.value else 0), picos=(n_pic.value if cb_picos.value else 0),
-                                   montanas=(3 if cb_mont.value else 0), rios=cb_rios.value, construida=cb_cons.value)
+                                   montanas=(3 if cb_mont.value else 0), rios=cb_rios.value, construida=cb_cons.value,
+                                   reductor=dd_red.value, altura=dd_alt.value, factor=sl_fac.value, luz=dd_luz.value, comparar=cb_compara.value)
                 from PIL import Image
                 Image.MAX_IMAGE_PIXELS = None
                 im = Image.open(arch[0]); im.thumbnail((1300, 1300)); vp = os.path.join(carpeta, "_vista.jpg"); im.convert("RGB").save(vp, quality=90); display(IPImage(vp))
@@ -167,8 +182,9 @@ def mostrar(carpeta="salidas_3dcobertura"):
     panel = W.VBox([W.HTML("<h3>Mapas de cobertura arbórea (Dynamic World)</h3><div style='font:12px sans-serif;color:#555'>Escribe tu proyecto de Google Cloud, "
                            "elige la provincia, el tipo de mapa, el periodo y las capas que quieras, y pulsa <b>Generar mapa</b>. Cada mapa trae también un GeoTIFF con la probabilidad y "
                            "una tabla de km² por rango. Puedes repetir con otra provincia las veces que quieras.</div>"),
-                    t_proy, dd_prov, tb_tipo, W.HBox([dd_anio]), sl_mes, dd_res, dd_dem, dd_cal, dd_vmax, t_tit, t_sub, t_aut, capas_caja, html_gpu,
+                    t_proy, dd_prov, tb_tipo, W.HBox([dd_anio]), sl_mes, dd_red, dd_res, dd_dem, dd_cal, caja_3d, dd_vmax, t_tit, t_sub, t_aut, capas_caja, html_gpu,
                     W.HBox([cb_cpu, cb_desc]), b_gen, barra, etq, out, W.HBox([hist, b_redesc])])
     display(panel)
     return dict(provincia=dd_prov, tipo=tb_tipo, generar=generar, panel=panel,
+                estilo=dict(composicion=dd_red, altura=dd_alt, exageracion=sl_fac, luz=dd_luz, comparar=cb_compara, escala=dd_vmax),
                 capas=dict(pueblos=cb_pueblos, n_pueblos=n_pue, picos=cb_picos, n_picos=n_pic, montanas=cb_mont, rios=cb_rios, construida=cb_cons))

@@ -40,11 +40,12 @@ pl = None
 if P.get("suelo", True):
     bpy.ops.mesh.primitive_plane_add(size=1, location=(Wm / 2, Hm / 2, -P.get("separacion_m", 5))); pl = bpy.context.object; pl.scale = (Wm * 4, Hm * 4, 1)
     pl.is_shadow_catcher = True
-# sol
-sun = bpy.data.lights.new("sol", "SUN"); sun.energy = SUN; sun.angle = math.radians(P.get("sol_ang", 6))
-so = bpy.data.objects.new("sol", sun); bpy.context.scene.collection.objects.link(so)
-a, e = math.radians(AZ), math.radians(EL)
-so.rotation_euler = (-Vector((math.cos(e) * math.sin(a), math.cos(e) * math.cos(a), math.sin(e)))).to_track_quat("-Z", "Y").to_euler()
+# sol (sin sol si se ilumina solo con un HDRI, como render_highquality(light = FALSE, environment_light = ...) de rayshader)
+if SUN > 0 and not (P.get("hdri") and P.get("hdri_sin_sol", True)):
+    sun = bpy.data.lights.new("sol", "SUN"); sun.energy = SUN; sun.angle = math.radians(P.get("sol_ang", 6))
+    so = bpy.data.objects.new("sol", sun); bpy.context.scene.collection.objects.link(so)
+    a, e = math.radians(AZ), math.radians(EL)
+    so.rotation_euler = (-Vector((math.cos(e) * math.sin(a), math.cos(e) * math.cos(a), math.sin(e)))).to_track_quat("-Z", "Y").to_euler()
 # cámara ortográfica cenital; más margen a la izquierda para la sombra
 mf = P.get("marco", [1.35, 1.12]); FW, FH = mf[0] * Wm, mf[1] * Hm
 cam = bpy.data.cameras.new("c"); cam.type = "ORTHO"; cam.ortho_scale = max(FW, FH); cam.clip_start = 10; cam.clip_end = 100000
@@ -76,6 +77,13 @@ sc.render.threads = 0
 sc.view_settings.view_transform = "Standard"; sc.view_settings.look = "None"
 wd = bpy.data.worlds.new("w"); wd.use_nodes = True; bg = wd.node_tree.nodes["Background"]
 bg.inputs["Color"].default_value = (*P.get("mundo", [1, 1, 1]), 1); bg.inputs["Strength"].default_value = AMB; sc.world = wd
+if P.get("hdri"):                                            # luz de entorno con una imagen HDRI (el fondo sigue transparente: film_transparent)
+    env = wd.node_tree.nodes.new("ShaderNodeTexEnvironment"); env.image = bpy.data.images.load(P["hdri"])
+    mp = wd.node_tree.nodes.new("ShaderNodeMapping"); tco = wd.node_tree.nodes.new("ShaderNodeTexCoord")
+    mp.inputs["Rotation"].default_value[2] = math.radians(P.get("hdri_giro", 0))
+    wd.node_tree.links.new(tco.outputs["Generated"], mp.inputs["Vector"]); wd.node_tree.links.new(mp.outputs["Vector"], env.inputs["Vector"])
+    wd.node_tree.links.new(env.outputs["Color"], bg.inputs["Color"]); bg.inputs["Strength"].default_value = P.get("hdri_fuerza", 1.75)
+    print("LUZ: HDRI", P["hdri"].split("/")[-1], "fuerza", P.get("hdri_fuerza", 1.75), flush=True)
 sc.render.image_settings.file_format = "PNG"; sc.render.image_settings.color_mode = "RGBA"; sc.render.filepath = out
 bpy.ops.render.render(write_still=True)
 if P.get("alfa_salida"):                                    # segunda pasada: solo el terreno (sin suelo), para separar sombra y relieve

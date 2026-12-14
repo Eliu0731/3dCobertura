@@ -53,6 +53,22 @@ def _comando_blender(params, blender):
                          "En tu PC:  pip install bpy  o instala Blender y pasa blender=r'C:\\...\\blender.exe'.")
 
 
+HDRI_URL = "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/snow_field_2k.hdr"   # «Snow Field» de Poly Haven (CC0), la luz del tutorial de Milos
+
+
+def bajar_hdri(carpeta="trabajo_3dcobertura", url=HDRI_URL):
+    """Descarga el HDRI de iluminación (una vez; queda en caché). Devuelve la ruta, o None si no se pudo bajar."""
+    destino = os.path.join(carpeta, "hdri", os.path.basename(url))
+    if os.path.exists(destino) and os.path.getsize(destino) > 10000: return os.path.abspath(destino)
+    try:
+        import httpx
+        os.makedirs(os.path.dirname(destino), exist_ok=True)
+        r = httpx.get(url, timeout=300, follow_redirects=True, headers=ar.UA); r.raise_for_status()
+        open(destino, "wb").write(r.content); return os.path.abspath(destino)
+    except Exception as e:
+        print("  (no se pudo bajar el HDRI de Poly Haven:", repr(e)[:120], "; se usa la luz de sol)"); return None
+
+
 def informar_dispositivo(salida_blender, pedida_gpu=False):
     """Imprime con qué renderizó Blender (GPU o CPU), a partir de la línea «DISPOSITIVO:» que escribe render_bl.py."""
     lin = next((l for l in (salida_blender or "").splitlines() if l.startswith("DISPOSITIVO:")), None)
@@ -64,7 +80,8 @@ def informar_dispositivo(salida_blender, pedida_gpu=False):
 
 
 # ---------------------------------------------------------------- datos
-def preparar(provincia, anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, trabajo="trabajo_3dcobertura", archivo_prob=None, progreso=None):
+def preparar(provincia, anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, trabajo="trabajo_3dcobertura", archivo_prob=None, progreso=None,
+             reductor="mediana"):
     """Límite IGN + rejilla + probabilidad de árboles + relieve. Devuelve un dict con todo lo que usan los mapas."""
     P = progreso or (lambda f, t="": None)
     P(0.03, "Leyendo el límite de la provincia (IGN)…")
@@ -76,13 +93,13 @@ def preparar(provincia, anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=
     else:
         P(0.06, "Conectando con Earth Engine…"); ar.conectar_ee(proyecto)
         P(0.08, "Pidiendo Dynamic World a Earth Engine…")
-        prob = ar.dynamic_world(R, anio, meses, trabajo, nombre, progreso=P)
+        prob = ar.dynamic_world(R, anio, meses, trabajo, nombre, progreso=P, reductor=reductor)
     prob, n_rell = ar.rellenar(prob, dentro)
     if n_rell: print(f"  {n_rell} píxeles de la provincia sin observaciones en el periodo: se rellenaron con el vecino más cercano")
     P(0.48, f"Descargando el relieve ({ar.nombre_dem(dem)}; la primera vez tarda, luego queda en caché)…")
     z = ar.relieve(R, dem, trabajo, nombre)
     return dict(provincia=provincia, nombre=nombre, geom=geom, R=R, frac=frac, dentro=dentro, prob=prob, z=z, dem=dem,
-                anio=anio, meses=tuple(meses), propio=bool(archivo_prob))
+                anio=anio, meses=tuple(meses), propio=bool(archivo_prob), reductor="media" if str(reductor).startswith("media") else "mediana")
 
 
 def _redimensionar(a, w, h, metodo):
@@ -180,7 +197,7 @@ def _textos(D, titulo, subtitulo, autor, motor, extras=()):
     per = ar.texto_periodo(D["anio"], D["meses"])
     titulo = titulo or f"Cobertura arbórea: {ar.bonito(D['provincia'])}"
     if subtitulo is None:
-        subtitulo = "Probabilidad media de árboles" + ("" if D["propio"] else f" · Dynamic World V1 · {per}")
+        subtitulo = ("Probabilidad de árboles" if D["propio"] else f"Probabilidad {D.get('reductor', 'mediana')} de árboles · Dynamic World V1 · {per}")
     fuente_p = "probabilidad propia" if D["propio"] else f"Google Dynamic World V1 ({per})"
     pie = (f"Fuente: {fuente_p} y {ar.nombre_dem(D['dem'])}" + "".join(f"; {e}" for e in extras) + f" | Límite: {ar.FUENTE_LIMITE}"
            + (f" | {autor}" if autor else "") + f" | {motor}")
@@ -198,13 +215,17 @@ def mapa_2d(D, lado=4000, vmax=0.8, exageracion=None):
 
 
 def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gpu=False, blender=None, azimut=315, elevacion=40,
-            exageracion=None, sol=2.2, ambiente=0.55, render_existente=None):
+            exageracion=None, sol=2.2, ambiente=0.55, render_existente=None, altura="dem", factor=1.0, luz="sol", hdri=None, hdri_fuerza=1.75):
     """Render de Blender (Cycles): malla del relieve con la probabilidad como color y sombra sobre el suelo.
     Devuelve (RGBA recortado, m/px, esquina superior izquierda del recorte en UTM). La cámara es cenital y ortográfica, así que un punto UTM cae
-    en el render con una simple escala (sirve para dibujar pueblos, picos y ríos encima)."""
+    en el render con una simple escala (sirve para dibujar pueblos, picos y ríos encima).
+    altura: "dem" (el relieve), "prob" (la probabilidad de árboles levanta el bosque, como plot_gg de rayshader en el tutorial de Milos)
+    o "ambos" (relieve más un poco de probabilidad). factor: multiplica la exageración. luz: "sol" (sol del noroeste) o "hdri" (solo luz
+    de entorno del HDRI «Snow Field» de Poly Haven, como render_highquality(light = FALSE, environment_light = ...))."""
     carp = os.path.abspath(os.path.join(trabajo, D["nombre"] + "_bl")); os.makedirs(carp, exist_ok=True)
     prob, zt, frac, cst = _a_tamano(D, lado_textura)
-    col = ar.colorear(prob, vmax) * ar.sombreado(zt, cst, exageracion=2.0, fuerza=0.5)[..., None]   # un poco de sombreado propio en el color
+    col = ar.colorear(prob, vmax)
+    if altura != "prob": col = col * ar.sombreado(zt, cst, exageracion=2.0, fuerza=0.5)[..., None]   # un poco de sombreado del relieve en el color
     Image.fromarray(np.dstack([np.clip(col, 0, 255), frac * 255]).astype(np.uint8), "RGBA").save(f"{carp}/color.png")
     # malla: la rejilla del relieve, ampliada si la provincia es pequeña (relieve más suave)
     R = D["R"]; z = D["z"].astype(np.float32); cs = R["RES"]
@@ -212,17 +233,28 @@ def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gp
     if f > 1.2: z = ndi.zoom(z, f, order=1); cs = cs * D["z"].shape[1] / z.shape[1]
     z = ndi.gaussian_filter(z, 0.8).astype(np.float32)
     dentro = ndi.zoom(D["dentro"].astype(np.float32), (z.shape[0] / R["H"], z.shape[1] / R["W"]), order=0) > 0.5
-    ex_auto, _ = _exageracion(z, dentro); ex = exageracion or ex_auto
-    # el suelo de sombra va justo debajo del punto más bajo de la provincia (si no, las partes más bajas quedan tapadas y salen en blanco)
     zona = ndi.binary_dilation(dentro, iterations=3) if dentro.any() else np.ones_like(dentro)
+    ex_auto, _ = _exageracion(z, dentro); ex = (exageracion or ex_auto) * (factor if altura == "dem" else 1.0)
+    if altura in ("prob", "ambos"):
+        # la probabilidad como altura: 0 fuera de la provincia (borde en escalón, como el ggplot extruido) y suavizada un poco
+        pr = ndi.zoom(np.nan_to_num(D["prob"] * D["frac"]).astype(np.float32), (z.shape[0] / R["H"], z.shape[1] / R["W"]), order=1)
+        pr = ndi.gaussian_filter(np.clip(pr, 0, 1), 1.2)
+        hmax = 0.04 * max(z.shape) * cs * factor                       # la probabilidad 1 sube el 4 % del lado del mapa (× factor)
+        if altura == "prob": z = (pr * hmax).astype(np.float32); ex = 1.0
+        else: z = ((z - float(z[zona].min())) * ex + pr * 0.6 * hmax).astype(np.float32); ex = 1.0
+    # el suelo de sombra va justo debajo del punto más bajo de la provincia (si no, las partes más bajas quedan tapadas y salen en blanco)
     zmin = float(z[zona].min())
     np.save(f"{carp}/height.npy", z); json.dump({"w": z.shape[1], "h": z.shape[0], "cs": cs}, open(f"{carp}/meta.json", "w"))
     paso = max(1, math.ceil(math.sqrt(z.size / 3.5e6)))
     marco = [1.06, 1.06]
-    print(f"relieve: exageración ×{ex:.1f}; malla cada {cs * paso:.0f} m; render {ancho} px, {muestras} muestras")
+    if luz == "hdri" and not hdri: hdri = bajar_hdri(trabajo)
+    alt_txt = {"dem": f"relieve ×{ex:.1f}", "prob": f"probabilidad de árboles (×{factor:g})", "ambos": f"relieve + probabilidad (×{factor:g})"}[altura]
+    print(f"altura 3D: {alt_txt}; luz: {'HDRI ' + os.path.basename(hdri) if hdri else 'sol del noroeste'}; malla cada {cs * paso:.0f} m; "
+          f"render {ancho} px, {muestras} muestras")
     out_png = f"{carp}/render.png"
     par = dict(carpeta=carp, salida=out_png, ancho=ancho, muestras=muestras, paso=paso, azimut=azimut, elevacion=elevacion, exageracion=ex,
                sol=sol, ambiente=ambiente, gpu=gpu, zmin=zmin, marco=marco, desplaza=0.0, camara_dy=0.0, sol_ang=8, rugosidad=0.9, especular=0.04)
+    if hdri: par.update(hdri=hdri, hdri_fuerza=hdri_fuerza)
     json.dump(par, open(f"{carp}/params.json", "w"))
     if render_existente: out_png = render_existente
     else:
@@ -248,40 +280,57 @@ def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gp
     return Image.fromarray(a, "RGBA"), m_px, (ex0, ey1)
 
 
-def generar(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, vmax=0.8, titulo=None, subtitulo=None, autor=None,
+def generar(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, vmax="auto", titulo=None, subtitulo=None, autor=None,
             lado=4000, ancho=1800, muestras=16, gpu=False, blender=None, carpeta="salidas_3dcobertura", trabajo="trabajo_3dcobertura",
             archivo_prob=None, exportar=True, progreso=None, mostrar=True,
-            pueblos=0, picos=0, montanas=0, rios=False, construida=False, carpeta_datos="datos_capas"):
+            pueblos=0, picos=0, montanas=0, rios=False, construida=False, carpeta_datos="datos_capas",
+            reductor="mediana", altura="dem", factor=1.0, luz="sol", comparar=False):
     """Genera el mapa de la provincia y devuelve [imagen, GeoTIFF, CSV]. tipo: "3d" (Blender) o "2d" (rápido, sin Blender).
-    anio/meses: periodo de Dynamic World. res: metros por píxel de la descarga (10, 20 o 30). vmax: tope de la escala (0.8 como la muestra, o 1.0).
+    anio/meses: periodo de Dynamic World. reductor: "mediana" (como el tutorial de Milos) o "media" de las escenas.
+    res: metros por píxel de la descarga (10, 20 o 30). vmax: tope de la escala; "auto" = máximo de la provincia redondeado a un decimal (como Milos).
+    Solo 3D: altura "dem", "prob" o "ambos"; factor de exageración; luz "sol" o "hdri"; comparar=True añade el 2D y una imagen con los dos lado a lado.
     archivo_prob: GeoTIFF propio de probabilidad (0–1) en lugar de Earth Engine.
     Capas opcionales encima del mapa: pueblos (cuántos, los más poblados), picos (cuántas cimas, las más altas), montanas (cuántas sierras/cordilleras),
     rios y construida (huella de edificios). Se descargan una vez (GeoNames, OpenStreetMap, Overture) y se guardan en carpeta_datos."""
     P = progreso or (lambda f, t="": None)
     autor = autor or ar.AUTOR
     os.makedirs(carpeta, exist_ok=True)
-    D = preparar(provincia, anio, meses, res, dem, proyecto, trabajo, archivo_prob, P)
+    D = preparar(provincia, anio, meses, res, dem, proyecto, trabajo, archivo_prob, P, reductor)
+    if vmax in (None, "auto"): vmax = ar.escala_auto(D["prob"], D["dentro"]); print(f"escala de la leyenda: 0 a {vmax:.1f}")
     if tipo == "2d":
         P(0.65, "Calculando el relieve sombreado…")
         mapa, m_px, esq = mapa_2d(D, lado, vmax); motor = "Claude"
         sal = os.path.join(carpeta, f"arboles_{D['nombre']}_2d.jpg")
     else:
         P(0.62, "Renderizando el relieve con Blender (GPU)…" if gpu else "Renderizando el relieve con Blender…")
-        mapa, m_px, esq = mapa_3d(D, trabajo, lado_textura=max(lado, 2 * ancho), ancho=ancho, muestras=muestras, vmax=vmax, gpu=gpu, blender=blender)
+        mapa, m_px, esq = mapa_3d(D, trabajo, lado_textura=max(lado, 2 * ancho), ancho=ancho, muestras=muestras, vmax=vmax, gpu=gpu, blender=blender,
+                                  altura=altura, factor=factor, luz=luz)
         motor = "Blender+Claude"; sal = os.path.join(carpeta, f"arboles_{D['nombre']}_3d.jpg")
-    encima, extras = None, []
-    if cc.hay_capas(pueblos, picos, montanas, rios, construida):
-        P(0.86, "Dibujando pueblos, picos, montañas y ríos…")
-        u = max(mapa.size) / 4000.0
-        encima = cc.dibujar(Image.new("RGBA", mapa.size, (0, 0, 0, 0)), D["geom"], esq[0], esq[1], m_px, u,
-                            lambda negrita, px: fuente("Medium" if negrita else "Regular", px), carpeta_datos, D["nombre"],
-                            pueblos, picos, montanas, rios, construida)
-        extras = cc.fuentes_capas(pueblos, picos, montanas, rios, construida)
-    P(0.9, "Componiendo título, leyenda, norte, escala y créditos…")
-    titulo, subtitulo, pie = _textos(D, titulo, subtitulo, autor, motor, extras)
-    img = componer(mapa, m_px, titulo, subtitulo, vmax, pie, encima=encima)
+
+    def terminar(mapa, m_px, esq, motor):
+        encima, extras = None, []
+        if cc.hay_capas(pueblos, picos, montanas, rios, construida):
+            P(0.86, "Dibujando pueblos, picos, montañas y ríos…")
+            encima = cc.dibujar(Image.new("RGBA", mapa.size, (0, 0, 0, 0)), D["geom"], esq[0], esq[1], m_px, max(mapa.size) / 4000.0,
+                                lambda negrita, px: fuente("Medium" if negrita else "Regular", px), carpeta_datos, D["nombre"],
+                                pueblos, picos, montanas, rios, construida)
+            extras = cc.fuentes_capas(pueblos, picos, montanas, rios, construida)
+        P(0.9, "Componiendo título, leyenda, norte, escala y créditos…")
+        t, st, pie = _textos(D, titulo, subtitulo, autor, motor, extras)
+        return componer(mapa, m_px, t, st, vmax, pie, encima=encima)
+
+    img = terminar(mapa, m_px, esq, motor)
     img.save(sal, quality=93); print("listo:", sal, img.size)
     arch = [sal]
+    if comparar and tipo != "2d":                                     # el 2D y los dos lado a lado
+        P(0.92, "Haciendo el 2D para la comparación…")
+        m2, p2, e2 = mapa_2d(D, lado, vmax); i2 = terminar(m2, p2, e2, "Claude")
+        s2 = os.path.join(carpeta, f"arboles_{D['nombre']}_2d.jpg"); i2.save(s2, quality=93)
+        h = min(img.height, i2.height, 3000)
+        a, b = (x.resize((round(x.width * h / x.height), h), Image.LANCZOS) for x in (i2, img))
+        lienzo = Image.new("RGB", (a.width + b.width, h), (255, 255, 255)); lienzo.paste(a, (0, 0)); lienzo.paste(b, (a.width, 0))
+        sc = os.path.join(carpeta, f"arboles_{D['nombre']}_2d_3d.jpg"); lienzo.save(sc, quality=92); print("comparación:", sc, lienzo.size)
+        arch += [sc, s2]
     if exportar:
         P(0.96, "Guardando el GeoTIFF y la tabla de áreas…")
         arch += list(ar.exportar(D["prob"], D["dentro"], D["R"], os.path.splitext(sal)[0], D["frac"]))
@@ -300,7 +349,10 @@ if __name__ == "__main__":
     ap.add_argument("--blender"); ap.add_argument("--ancho", type=int, default=1800); ap.add_argument("--muestras", type=int, default=16)
     ap.add_argument("--pueblos", type=int, default=0); ap.add_argument("--picos", type=int, default=0); ap.add_argument("--montanas", type=int, default=0)
     ap.add_argument("--rios", action="store_true"); ap.add_argument("--construida", action="store_true")
+    ap.add_argument("--media", action="store_true", help="media de las escenas en vez de la mediana")
+    ap.add_argument("--altura", default="dem", choices=["dem", "prob", "ambos"]); ap.add_argument("--factor", type=float, default=1.0)
+    ap.add_argument("--luz", default="sol", choices=["sol", "hdri"]); ap.add_argument("--comparar", action="store_true")
     a = ap.parse_args()
     generar(a.provincia, a.tipo, a.anio, res=a.res, dem=a.dem, proyecto=a.proyecto, archivo_prob=a.prob, gpu=a.gpu, blender=a.blender,
             ancho=a.ancho, muestras=a.muestras, mostrar=False, pueblos=a.pueblos, picos=a.picos, montanas=a.montanas, rios=a.rios,
-            construida=a.construida)
+            construida=a.construida, reductor="media" if a.media else "mediana", altura=a.altura, factor=a.factor, luz=a.luz, comparar=a.comparar)
