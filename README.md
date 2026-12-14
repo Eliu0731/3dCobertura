@@ -1,0 +1,58 @@
+# Cobertura arbórea en 3D – provincias de RD
+
+[![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Eliu0731/3dCobertura/blob/main/3dcobertura_colab.ipynb)
+
+Mapas por provincia de la **probabilidad de cobertura arbórea** de la República Dominicana: la media de la banda `trees` de **Google Dynamic World V1** en el periodo elegido, sobre el relieve (Copernicus GLO-30 por defecto), con los límites oficiales del IGN. Mismo diseño de trabajo que [zonasdevida](https://github.com/Eliu0731/zonasdevida) y [uso_cobertura](https://github.com/Eliu0731/uso_cobertura): cuaderno de Colab con un panel, Blender en GPU y créditos con el autor.
+
+Dos tipos de mapa, con la misma composición (título arriba a la izquierda, leyenda vertical de 0 a 0.8, flecha norte, barra de escala y créditos abajo a la derecha):
+- **3D con Blender** (`mapa_arboles.mapa_3d`): malla del relieve con la probabilidad como color, luz del noroeste y sombra sobre el suelo, renderizada con Cycles.
+- **2D rápido** (`mapa_arboles.mapa_2d`): el mismo color sobre relieve sombreado calculado en Python, en segundos y sin GPU.
+
+Junto a cada mapa se escriben un **GeoTIFF** con la probabilidad (0–1) recortada a la provincia y un **CSV** con km² y % por rango de probabilidad (0–0.2, …, 0.8–1), el área con probabilidad ≥ 0.5 y la probabilidad media.
+
+## Uso
+**Colab:** abre `3dcobertura_colab.ipynb` (botón de arriba) y ejecuta las celdas **1 a 4** en orden:
+1. Instalar.
+2. Cargar el paquete (clona este repositorio).
+3. Conectar Earth Engine: `ee.Authenticate()` abre la ventana de Google para dar acceso con tu cuenta (una vez por sesión).
+4. **Panel para generar mapas** (`panel_arboles.mostrar()`), con su barra de progreso. Allí se escribe el **ID del proyecto de Google Cloud** con Earth Engine activado (se recuerda para la próxima vez) y se elige la provincia (las 32), el tipo (3D o 2D), el **año** y los **meses** de Dynamic World, la resolución de descarga (10, 20 o 30 m), el relieve, la calidad, la escala de la leyenda (0–0.8 como la muestra, o 0–1), título, subtítulo y elaboración.
+
+El 3D usa **siempre la GPU** cuando la sesión la tiene (no hay casilla que activar); por eso el cuaderno se abre con **GPU T4**. Si la sesión no tiene GPU, el 3D se detiene antes de instalar Blender y explica cómo cambiar a T4 (Entorno de ejecución → Cambiar tipo de entorno → GPU T4); para seguir por CPU a propósito, marca «Permitir CPU». Al renderizar, la salida muestra «Render de Blender con: GPU OPTIX (…)» o avisa si fue por CPU. El 2D no necesita GPU.
+
+Necesitas un proyecto de Google Cloud con la API de Earth Engine activada y registrado para Earth Engine (gratis para uso no comercial: https://code.earthengine.google.com/register).
+
+**Python:**
+```python
+import mapa_arboles as ma
+ma.generar("La Vega", tipo="2d", anio=2025, proyecto="mi-proyecto")                       # devuelve [imagen, _arboles.tif, _arboles.csv]
+ma.generar("La Vega", tipo="3d", anio=2025, meses=(1, 4), proyecto="mi-proyecto",
+           blender=ma.instalar_blender(), gpu=True, ancho=3000, muestras=32)
+ma.generar("La Vega", tipo="2d", archivo_prob="mi_probabilidad.tif")                       # sin Earth Engine, con un GeoTIFF propio (0–1 o 0–100)
+```
+**Terminal:** `python mapa_arboles.py "La Vega" --tipo 2d --anio 2025 --proyecto mi-proyecto`
+
+Instalar dependencias: `pip install -r requirements.txt`. Blender se descarga con `mapa_arboles.instalar_blender()` (~350 MB, una vez) o se usa el módulo `bpy`.
+
+## Cómo se obtienen los datos
+- **Dynamic World** (`arboles.dynamic_world`): `ImageCollection("GOOGLE/DYNAMICWORLD/V1")` filtrada al rectángulo de la provincia y al periodo; media de la banda `trees`; a 20 o 30 m se promedian los píxeles de 10 m (`reduceResolution`). Se descarga en UTM 19N (EPSG:32619) por teselas de 2048 px con `getDownloadURL` (GeoTIFF de 8 bits, valor × 250) y se guarda en caché (`trabajo_3dcobertura/`), así que repetir la misma provincia y periodo no vuelve a pedir nada a Earth Engine.
+- Los píxeles de la provincia que no tuvieron ninguna observación sin nubes en el periodo toman el valor del vecino más cercano; la salida dice cuántos fueron. Con pocos meses en zonas muy nubosas conviene ampliar el periodo.
+- **Relieve** (`arboles.relieve`): Copernicus GLO-30 (AWS, por defecto), GEM-15 de Google (15 m) o AWS Terrain Tiles (SRTM), remuestreados a la misma rejilla.
+- **Límites**: `provincias.gpkg` del IGN (campo `TOPONIMIA`).
+- **Paleta**: crema → ocre claro → verde → verde muy oscuro (`arboles.PALETA`), con la escala hasta 0.8 como la muestra; con «0 a 1.0» la paleta se estira hasta 1.
+
+## Créditos
+Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: IGN | @elisaurysuárez | Blender+Claude» (en el 2D, «Claude»). El autor por defecto es **@elisaurysuárez** (`arboles.AUTOR`); para otro nombre en un mapa, escríbelo en «Elaboración» del panel o pasa `autor=`; para cambiarlo siempre, `arboles.AUTOR = "…"`.
+
+## Archivos
+- `3dcobertura_colab.ipynb`: cuaderno (instalar, cargar, conectar Earth Engine, panel).
+- `panel_arboles.py`: panel de ipywidgets.
+- `mapa_arboles.py`: preparación de datos, mapas 2D y 3D, composición final y ayuda de Blender.
+- `arboles.py`: límite, rejilla, Earth Engine/Dynamic World, relieve, paleta y exportación.
+- `render_bl.py`: escena de Blender (se ejecuta dentro de Blender); `gem15.py`: lectura del DTM GEM-15.
+- `provincias.gpkg`: límites provinciales del IGN; `fuentes/`: Fira Sans y Liberation Serif (OFL).
+
+## Datos y licencias
+- Google Dynamic World V1 (CC BY 4.0): Brown, C. F. et al. (2022). *Dynamic World, Near real-time global 10 m land use land cover mapping*. Scientific Data 9, 251.
+- Relieve: Copernicus GLO-30 (© DLR/Airbus, distribuido por la ESA); opcionalmente GEM-15 © Google (CC BY 4.0) o AWS Terrain Tiles.
+- Límites: IGN (`provincias.gpkg`).
+- Tipografía: Fira Sans y Liberation Serif (carpeta `fuentes/`, licencia OFL).
