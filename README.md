@@ -8,6 +8,8 @@ Dos tipos de mapa, con la misma composición (título arriba a la izquierda, ley
 - **3D con Blender** (`mapa_arboles.mapa_3d`): malla del relieve con la probabilidad como color, luz del noroeste y sombra sobre el suelo, renderizada con Cycles.
 - **2D rápido** (`mapa_arboles.mapa_2d`): el mismo color sobre relieve sombreado calculado en Python, en segundos y sin GPU.
 
+**Capas opcionales**, en el 2D y en el 3D (casillas del panel, o argumentos de `generar`): **pueblos** (los más poblados, cuántos), **picos** (las cimas más altas con su altura, cuántos), **montañas** (nombres de sierras y cordilleras), **ríos** y **huella construida** (edificios). Vienen de GeoNames, OpenStreetMap y Overture Maps (`capas_geo.py`, el mismo módulo de zonasdevida), se descargan una vez por provincia y se guardan en `datos_capas/`; las fuentes de las capas activas se añaden a los créditos. Si una capa no se puede descargar, el mapa sale sin ella. En el 3D la cámara mira desde arriba, así que los rótulos caen en su sitio sobre el render.
+
 Junto a cada mapa se escriben un **GeoTIFF** con la probabilidad (0–1) recortada a la provincia y un **CSV** con km² y % por rango de probabilidad (0–0.2, …, 0.8–1), el área con probabilidad ≥ 0.5 y la probabilidad media.
 
 ## Uso
@@ -15,7 +17,7 @@ Junto a cada mapa se escriben un **GeoTIFF** con la probabilidad (0–1) recorta
 1. Instalar.
 2. Cargar el paquete (clona este repositorio).
 3. Conectar Earth Engine: `ee.Authenticate()` abre la ventana de Google para dar acceso con tu cuenta (una vez por sesión).
-4. **Panel para generar mapas** (`panel_arboles.mostrar()`), con su barra de progreso. Allí se escribe el **ID del proyecto de Google Cloud** con Earth Engine activado (se recuerda para la próxima vez) y se elige la provincia (las 32), el tipo (3D o 2D), el **año** y los **meses** de Dynamic World, la resolución de descarga (10, 20 o 30 m), el relieve, la calidad, la escala de la leyenda (0–0.8 como la muestra, o 0–1), título, subtítulo y elaboración.
+4. **Panel para generar mapas** (`panel_arboles.mostrar()`), con su barra de progreso. Allí se escribe el **ID del proyecto de Google Cloud** con Earth Engine activado (se recuerda para la próxima vez) y se elige la provincia (las 32), el tipo (3D o 2D), el **año** y los **meses** de Dynamic World, la resolución de descarga (10, 20 o 30 m), el relieve, la calidad, la escala de la leyenda (0–0.8 como la muestra, o 0–1), título, subtítulo, elaboración y las **capas** que quieras encima del mapa (ver abajo).
 
 El 3D usa **siempre la GPU** cuando la sesión la tiene (no hay casilla que activar); por eso el cuaderno se abre con **GPU T4**. Si la sesión no tiene GPU, el 3D se detiene antes de instalar Blender y explica cómo cambiar a T4 (Entorno de ejecución → Cambiar tipo de entorno → GPU T4); para seguir por CPU a propósito, marca «Permitir CPU». Al renderizar, la salida muestra «Render de Blender con: GPU OPTIX (…)» o avisa si fue por CPU. El 2D no necesita GPU.
 
@@ -26,10 +28,11 @@ Necesitas un proyecto de Google Cloud con la API de Earth Engine activada y regi
 import mapa_arboles as ma
 ma.generar("La Vega", tipo="2d", anio=2025, proyecto="mi-proyecto")                       # devuelve [imagen, _arboles.tif, _arboles.csv]
 ma.generar("La Vega", tipo="3d", anio=2025, meses=(1, 4), proyecto="mi-proyecto",
-           blender=ma.instalar_blender(), gpu=True, ancho=3000, muestras=32)
+           blender=ma.instalar_blender(), gpu=True, ancho=3000, muestras=32,
+           pueblos=6, picos=4, montanas=3, rios=True, construida=False)                    # capas opcionales
 ma.generar("La Vega", tipo="2d", archivo_prob="mi_probabilidad.tif")                       # sin Earth Engine, con un GeoTIFF propio (0–1 o 0–100)
 ```
-**Terminal:** `python mapa_arboles.py "La Vega" --tipo 2d --anio 2025 --proyecto mi-proyecto`
+**Terminal:** `python mapa_arboles.py "La Vega" --tipo 2d --anio 2025 --proyecto mi-proyecto --pueblos 6 --picos 4 --rios`
 
 Instalar dependencias: `pip install -r requirements.txt`. Blender se descarga con `mapa_arboles.instalar_blender()` (~350 MB, una vez) o se usa el módulo `bpy`.
 
@@ -41,12 +44,13 @@ Instalar dependencias: `pip install -r requirements.txt`. Blender se descarga co
 - **Paleta**: crema → ocre claro → verde → verde muy oscuro (`arboles.PALETA`), con la escala hasta 0.8 como la muestra; con «0 a 1.0» la paleta se estira hasta 1.
 
 ## Créditos
-Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: IGN | @elisaurysuárez | Blender+Claude» (en el 2D, «Claude»). El autor por defecto es **@elisaurysuárez** (`arboles.AUTOR`); para otro nombre en un mapa, escríbelo en «Elaboración» del panel o pasa `autor=`; para cambiarlo siempre, `arboles.AUTOR = "…"`.
+Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: IGN | @elisaurysuárez | Blender+Claude» (en el 2D, «Claude»); con capas activas se añaden, tras el DEM, «poblados y cimas: GeoNames», «ríos: OpenStreetMap» o «edificios: Overture Maps/OpenStreetMap». El autor por defecto es **@elisaurysuárez** (`arboles.AUTOR`); para otro nombre en un mapa, escríbelo en «Elaboración» del panel o pasa `autor=`; para cambiarlo siempre, `arboles.AUTOR = "…"`.
 
 ## Archivos
 - `3dcobertura_colab.ipynb`: cuaderno (instalar, cargar, conectar Earth Engine, panel).
 - `panel_arboles.py`: panel de ipywidgets.
 - `mapa_arboles.py`: preparación de datos, mapas 2D y 3D, composición final y ayuda de Blender.
+- `capas.py`: dibujo de pueblos, picos, montañas, ríos y huella construida; `capas_geo.py`: descarga y caché de esos datos.
 - `arboles.py`: límite, rejilla, Earth Engine/Dynamic World, relieve, paleta y exportación.
 - `render_bl.py`: escena de Blender (se ejecuta dentro de Blender); `gem15.py`: lectura del DTM GEM-15.
 - `provincias.gpkg`: límites provinciales del IGN; `fuentes/`: Fira Sans y Liberation Serif (OFL).
@@ -55,4 +59,5 @@ Los mapas llevan «Fuente: Google Dynamic World V1 (periodo) y <DEM> | Límite: 
 - Google Dynamic World V1 (CC BY 4.0): Brown, C. F. et al. (2022). *Dynamic World, Near real-time global 10 m land use land cover mapping*. Scientific Data 9, 251.
 - Relieve: Copernicus GLO-30 (© DLR/Airbus, distribuido por la ESA); opcionalmente GEM-15 © Google (CC BY 4.0) o AWS Terrain Tiles.
 - Límites: IGN (`provincias.gpkg`).
+- Capas: GeoNames (CC BY 4.0), © colaboradores de OpenStreetMap (ODbL), Overture Maps Foundation (ODbL/CDLA).
 - Tipografía: Fira Sans y Liberation Serif (carpeta `fuentes/`, licencia OFL).

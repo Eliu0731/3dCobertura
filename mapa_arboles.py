@@ -6,6 +6,7 @@
 
 Tipos: "3d" (relieve renderizado con Blender/Cycles, con sombra) y "2d" (relieve sombreado calculado en Python, en segundos).
 La composición sigue la muestra: título arriba a la izquierda, leyenda vertical de la probabilidad, flecha norte, barra de escala y créditos.
+Encima del mapa se pueden poner pueblos, picos, montañas, ríos y la huella construida (capas.py y capas_geo.py: GeoNames, OpenStreetMap, Overture).
 Junto a cada mapa se escriben un GeoTIFF con la probabilidad recortada a la provincia y un CSV con km² por rango de probabilidad.
 """
 import json, math, os, shutil, subprocess, sys, tarfile
@@ -16,6 +17,7 @@ Image.MAX_IMAGE_PIXELS = None
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 import arboles as ar
+import capas as cc
 
 BLENDER_URL = "https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz"
 FUENTES = {"Regular": "FiraSans-Regular.ttf", "Medium": "FiraSans-Medium.ttf", "Light": "FiraSans-Light.ttf"}
@@ -117,9 +119,10 @@ def _flecha_norte(dr, x, y, w, h, S):
     fo = fuente("Regular", 78 * S); dr.text((cx, y + h + 8 * S), "N", font=fo, fill=(15, 15, 15), anchor="mt")
 
 
-def componer(mapa, m_px, titulo, subtitulo, vmax, pie, fondo=(255, 255, 255)):
+def componer(mapa, m_px, titulo, subtitulo, vmax, pie, fondo=(255, 255, 255), encima=None):
     """Lienzo final: `mapa` (PIL RGBA, transparente fuera de la provincia) con título, leyenda vertical, flecha norte, escala y créditos.
-    m_px = metros por píxel del mapa. La leyenda y el norte van sobre el hueco del mapa si está vacío; si no, se abre una columna."""
+    m_px = metros por píxel del mapa. La leyenda y el norte van sobre el hueco del mapa si está vacío; si no, se abre una columna.
+    encima: RGBA del mismo tamaño que el mapa con las capas (pueblos, picos, ríos…), que se pone sobre el mapa."""
     mw, mh = mapa.size; S = max(mw, mh) / 4000.0
     al = np.asarray(mapa)[..., 3] > 80
     pad, top, bot = int(160 * S), int(380 * S), int(360 * S)
@@ -139,7 +142,9 @@ def componer(mapa, m_px, titulo, subtitulo, vmax, pie, fondo=(255, 255, 255)):
     izq = pad + (lw + int(90 * S) if ocupado(0, mh - lh - 40 * S, lw + 60 * S, mh) > 0.01 else 0)
     der = pad + (nw + int(90 * S) if ocupado(mw - nw - 80 * S, 0, mw, nh + 140 * S) > 0.01 else 0)
     CW, CH = izq + mw + der, top + mh + bot
-    img = Image.new("RGBA", (CW, CH), fondo + (255,)); img.alpha_composite(mapa, (izq, top)); img = img.convert("RGB")
+    img = Image.new("RGBA", (CW, CH), fondo + (255,)); img.alpha_composite(mapa, (izq, top))
+    if encima is not None: img.alpha_composite(encima, (izq, top))
+    img = img.convert("RGB")
     dr = ImageDraw.Draw(img)
     # título y subtítulo (arriba a la izquierda)
     dr.text((pad, 95 * S), titulo, font=F("Regular", 135), fill=(15, 15, 15))
@@ -171,29 +176,32 @@ def componer(mapa, m_px, titulo, subtitulo, vmax, pie, fondo=(255, 255, 255)):
     return img
 
 
-def _textos(D, titulo, subtitulo, autor, motor):
+def _textos(D, titulo, subtitulo, autor, motor, extras=()):
     per = ar.texto_periodo(D["anio"], D["meses"])
     titulo = titulo or f"Cobertura arbórea: {ar.bonito(D['provincia'])}"
     if subtitulo is None:
         subtitulo = "Probabilidad media de árboles" + ("" if D["propio"] else f" · Dynamic World V1 · {per}")
     fuente_p = "probabilidad propia" if D["propio"] else f"Google Dynamic World V1 ({per})"
-    pie = f"Fuente: {fuente_p} y {ar.nombre_dem(D['dem'])} | Límite: {ar.FUENTE_LIMITE}" + (f" | {autor}" if autor else "") + f" | {motor}"
+    pie = (f"Fuente: {fuente_p} y {ar.nombre_dem(D['dem'])}" + "".join(f"; {e}" for e in extras) + f" | Límite: {ar.FUENTE_LIMITE}"
+           + (f" | {autor}" if autor else "") + f" | {motor}")
     return titulo, subtitulo, pie
 
 
 # ---------------------------------------------------------------- mapas
 def mapa_2d(D, lado=4000, vmax=0.8, exageracion=None):
-    """Mapa en relieve sombreado (sin Blender): RGBA y metros por píxel."""
+    """Mapa en relieve sombreado (sin Blender): RGBA, metros por píxel y esquina superior izquierda en UTM (x, y)."""
     prob, z, frac, cs = _a_tamano(D, lado)
     ex = exageracion or _exageracion(z, frac > 0.5)[0]
     col = ar.colorear(prob, vmax) * ar.sombreado(z, cs, exageracion=ex * 0.6, fuerza=1.5)[..., None]
     rgba = np.dstack([np.clip(col, 0, 255), frac * 255]).astype(np.uint8)
-    return Image.fromarray(rgba, "RGBA"), cs
+    return Image.fromarray(rgba, "RGBA"), cs, (D["R"]["X0"], D["R"]["Y1"])
 
 
 def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gpu=False, blender=None, azimut=315, elevacion=40,
             exageracion=None, sol=2.2, ambiente=0.55, render_existente=None):
-    """Render de Blender (Cycles): malla del relieve con la probabilidad como color y sombra sobre el suelo. Devuelve (RGBA recortado, m/px)."""
+    """Render de Blender (Cycles): malla del relieve con la probabilidad como color y sombra sobre el suelo.
+    Devuelve (RGBA recortado, m/px, esquina superior izquierda del recorte en UTM). La cámara es cenital y ortográfica, así que un punto UTM cae
+    en el render con una simple escala (sirve para dibujar pueblos, picos y ríos encima)."""
     carp = os.path.abspath(os.path.join(trabajo, D["nombre"] + "_bl")); os.makedirs(carp, exist_ok=True)
     prob, zt, frac, cst = _a_tamano(D, lado_textura)
     col = ar.colorear(prob, vmax) * ar.sombreado(zt, cst, exageracion=2.0, fuerza=0.5)[..., None]   # un poco de sombreado propio en el color
@@ -204,7 +212,10 @@ def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gp
     if f > 1.2: z = ndi.zoom(z, f, order=1); cs = cs * D["z"].shape[1] / z.shape[1]
     z = ndi.gaussian_filter(z, 0.8).astype(np.float32)
     dentro = ndi.zoom(D["dentro"].astype(np.float32), (z.shape[0] / R["H"], z.shape[1] / R["W"]), order=0) > 0.5
-    ex_auto, zmin = _exageracion(z, dentro); ex = exageracion or ex_auto
+    ex_auto, _ = _exageracion(z, dentro); ex = exageracion or ex_auto
+    # el suelo de sombra va justo debajo del punto más bajo de la provincia (si no, las partes más bajas quedan tapadas y salen en blanco)
+    zona = ndi.binary_dilation(dentro, iterations=3) if dentro.any() else np.ones_like(dentro)
+    zmin = float(z[zona].min())
     np.save(f"{carp}/height.npy", z); json.dump({"w": z.shape[1], "h": z.shape[0], "cs": cs}, open(f"{carp}/meta.json", "w"))
     paso = max(1, math.ceil(math.sqrt(z.size / 3.5e6)))
     marco = [1.06, 1.06]
@@ -219,40 +230,56 @@ def mapa_3d(D, trabajo, lado_textura=4000, ancho=1800, muestras=16, vmax=0.8, gp
         if r.returncode or not os.path.exists(out_png):
             print(r.stdout[-1500:], r.stderr[-2500:]); raise SystemExit("falló el render de Blender")
         informar_dispositivo(r.stdout, gpu)
-    rimg = Image.open(out_png).convert("RGBA"); RW = rimg.width
-    Wm = (math.ceil(z.shape[1] / paso) - 1) * cs * paso
+    rimg = Image.open(out_png).convert("RGBA"); RW, RH = rimg.size
+    Wm = (math.ceil(z.shape[1] / paso) - 1) * cs * paso; Hm = (math.ceil(z.shape[0] / paso) - 1) * cs * paso
     m_px = marco[0] * Wm / RW
+    # la malla empieza en el centro del primer píxel de la rejilla; la cámara mira al centro de la malla (desplaza = 0)
+    ex0 = R["X0"] + R["RES"] / 2 + Wm / 2 - RW / 2 * m_px
+    ey1 = R["Y1"] - R["RES"] / 2 - Hm / 2 + RH / 2 * m_px
     # sombra del suelo sin borde de cuadro + recorte a lo que tiene contenido
     a = np.asarray(rimg).copy(); al = a[..., 3].astype(np.float32) / 255; hh, ww = al.shape; m = int(0.05 * max(hh, ww))
     ramp = lambda n: np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / max(1, m), 0, 1) ** 2
     al = np.where(al > 0.95, al, np.clip((al - 0.012) / 0.988, 0, 1) * ramp(hh)[:, None] * ramp(ww)[None, :])
     a[..., 3] = (al * 255).astype(np.uint8)
     ys, xs = np.nonzero(al > 0.03); mg = int(0.01 * max(hh, ww))
-    if len(xs): a = a[max(0, ys.min() - mg):ys.max() + mg + 1, max(0, xs.min() - mg):xs.max() + mg + 1]
-    return Image.fromarray(a, "RGBA"), m_px
+    if len(xs):
+        y0, x0 = max(0, ys.min() - mg), max(0, xs.min() - mg)
+        a = a[y0:ys.max() + mg + 1, x0:xs.max() + mg + 1]; ex0 += x0 * m_px; ey1 -= y0 * m_px
+    return Image.fromarray(a, "RGBA"), m_px, (ex0, ey1)
 
 
 def generar(provincia, tipo="3d", anio=2025, meses=(1, 12), res=20, dem="cop30", proyecto=None, vmax=0.8, titulo=None, subtitulo=None, autor=None,
             lado=4000, ancho=1800, muestras=16, gpu=False, blender=None, carpeta="salidas_3dcobertura", trabajo="trabajo_3dcobertura",
-            archivo_prob=None, exportar=True, progreso=None, mostrar=True):
+            archivo_prob=None, exportar=True, progreso=None, mostrar=True,
+            pueblos=0, picos=0, montanas=0, rios=False, construida=False, carpeta_datos="datos_capas"):
     """Genera el mapa de la provincia y devuelve [imagen, GeoTIFF, CSV]. tipo: "3d" (Blender) o "2d" (rápido, sin Blender).
     anio/meses: periodo de Dynamic World. res: metros por píxel de la descarga (10, 20 o 30). vmax: tope de la escala (0.8 como la muestra, o 1.0).
-    archivo_prob: GeoTIFF propio de probabilidad (0–1) en lugar de Earth Engine."""
+    archivo_prob: GeoTIFF propio de probabilidad (0–1) en lugar de Earth Engine.
+    Capas opcionales encima del mapa: pueblos (cuántos, los más poblados), picos (cuántas cimas, las más altas), montanas (cuántas sierras/cordilleras),
+    rios y construida (huella de edificios). Se descargan una vez (GeoNames, OpenStreetMap, Overture) y se guardan en carpeta_datos."""
     P = progreso or (lambda f, t="": None)
     autor = autor or ar.AUTOR
     os.makedirs(carpeta, exist_ok=True)
     D = preparar(provincia, anio, meses, res, dem, proyecto, trabajo, archivo_prob, P)
     if tipo == "2d":
         P(0.65, "Calculando el relieve sombreado…")
-        mapa, m_px = mapa_2d(D, lado, vmax); motor = "Claude"
+        mapa, m_px, esq = mapa_2d(D, lado, vmax); motor = "Claude"
         sal = os.path.join(carpeta, f"arboles_{D['nombre']}_2d.jpg")
     else:
         P(0.62, "Renderizando el relieve con Blender (GPU)…" if gpu else "Renderizando el relieve con Blender…")
-        mapa, m_px = mapa_3d(D, trabajo, lado_textura=max(lado, 2 * ancho), ancho=ancho, muestras=muestras, vmax=vmax, gpu=gpu, blender=blender)
+        mapa, m_px, esq = mapa_3d(D, trabajo, lado_textura=max(lado, 2 * ancho), ancho=ancho, muestras=muestras, vmax=vmax, gpu=gpu, blender=blender)
         motor = "Blender+Claude"; sal = os.path.join(carpeta, f"arboles_{D['nombre']}_3d.jpg")
+    encima, extras = None, []
+    if cc.hay_capas(pueblos, picos, montanas, rios, construida):
+        P(0.86, "Dibujando pueblos, picos, montañas y ríos…")
+        u = max(mapa.size) / 4000.0
+        encima = cc.dibujar(Image.new("RGBA", mapa.size, (0, 0, 0, 0)), D["geom"], esq[0], esq[1], m_px, u,
+                            lambda negrita, px: fuente("Medium" if negrita else "Regular", px), carpeta_datos, D["nombre"],
+                            pueblos, picos, montanas, rios, construida)
+        extras = cc.fuentes_capas(pueblos, picos, montanas, rios, construida)
     P(0.9, "Componiendo título, leyenda, norte, escala y créditos…")
-    titulo, subtitulo, pie = _textos(D, titulo, subtitulo, autor, motor)
-    img = componer(mapa, m_px, titulo, subtitulo, vmax, pie)
+    titulo, subtitulo, pie = _textos(D, titulo, subtitulo, autor, motor, extras)
+    img = componer(mapa, m_px, titulo, subtitulo, vmax, pie, encima=encima)
     img.save(sal, quality=93); print("listo:", sal, img.size)
     arch = [sal]
     if exportar:
@@ -271,6 +298,9 @@ if __name__ == "__main__":
     ap.add_argument("--anio", type=int, default=2025); ap.add_argument("--res", type=int, default=20); ap.add_argument("--proyecto")
     ap.add_argument("--dem", default="cop30"); ap.add_argument("--prob", help="GeoTIFF propio de probabilidad"); ap.add_argument("--gpu", action="store_true")
     ap.add_argument("--blender"); ap.add_argument("--ancho", type=int, default=1800); ap.add_argument("--muestras", type=int, default=16)
+    ap.add_argument("--pueblos", type=int, default=0); ap.add_argument("--picos", type=int, default=0); ap.add_argument("--montanas", type=int, default=0)
+    ap.add_argument("--rios", action="store_true"); ap.add_argument("--construida", action="store_true")
     a = ap.parse_args()
     generar(a.provincia, a.tipo, a.anio, res=a.res, dem=a.dem, proyecto=a.proyecto, archivo_prob=a.prob, gpu=a.gpu, blender=a.blender,
-            ancho=a.ancho, muestras=a.muestras, mostrar=False)
+            ancho=a.ancho, muestras=a.muestras, mostrar=False, pueblos=a.pueblos, picos=a.picos, montanas=a.montanas, rios=a.rios,
+            construida=a.construida)
